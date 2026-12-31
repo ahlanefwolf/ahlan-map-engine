@@ -356,28 +356,22 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeS
     s.upload_tile(key as u64, width as u32, height as u32, bytes);
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
-pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeSurfaceSetStaticPolygons(
-    env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-    region_indices: JIntArray,
-    ring_counts: JIntArray,
-    norm_points: jni::objects::JDoubleArray,
-    fill_normal_argb: JIntArray,
-    fill_selected_argb: JIntArray,
-    stroke_normal_argb: JIntArray,
-    stroke_selected_argb: JIntArray,
-    stroke_width_normal: JFloatArray,
-    stroke_width_selected: JFloatArray,
-) {
-    if handle == 0 {
-        return;
-    }
-    let count = env.get_array_length(&ring_counts).unwrap_or(0).max(0) as usize;
-    let pts_len = env.get_array_length(&norm_points).unwrap_or(0).max(0) as usize;
+fn parse_static_polygons(
+    env: &JNIEnv,
+    region_indices: &JIntArray,
+    ring_counts: &JIntArray,
+    norm_points: &jni::objects::JDoubleArray,
+    fill_normal_argb: &JIntArray,
+    fill_selected_argb: &JIntArray,
+    stroke_normal_argb: &JIntArray,
+    stroke_selected_argb: &JIntArray,
+    stroke_width_normal: &JFloatArray,
+    stroke_width_selected: &JFloatArray,
+) -> Option<Vec<ahlan_backend_gl::StaticPolygonRing>> {
+    let count = env.get_array_length(ring_counts).unwrap_or(0).max(0) as usize;
+    let pts_len = env.get_array_length(norm_points).unwrap_or(0).max(0) as usize;
     let mut reg_idx = vec![0i32; count];
     let mut r_counts = vec![0i32; count];
     let mut fn_col = vec![0i32; count];
@@ -389,17 +383,17 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeS
     let mut pts = vec![0f64; pts_len];
 
     if count > 0
-        && (env.get_int_array_region(&region_indices, 0, &mut reg_idx).is_err()
-            || env.get_int_array_region(&ring_counts, 0, &mut r_counts).is_err()
-            || env.get_int_array_region(&fill_normal_argb, 0, &mut fn_col).is_err()
-            || env.get_int_array_region(&fill_selected_argb, 0, &mut fs_col).is_err()
-            || env.get_int_array_region(&stroke_normal_argb, 0, &mut sn_col).is_err()
-            || env.get_int_array_region(&stroke_selected_argb, 0, &mut ss_col).is_err()
-            || env.get_float_array_region(&stroke_width_normal, 0, &mut swn).is_err()
-            || env.get_float_array_region(&stroke_width_selected, 0, &mut sws).is_err()
-            || (pts_len > 0 && env.get_double_array_region(&norm_points, 0, &mut pts).is_err()))
+        && (env.get_int_array_region(region_indices, 0, &mut reg_idx).is_err()
+            || env.get_int_array_region(ring_counts, 0, &mut r_counts).is_err()
+            || env.get_int_array_region(fill_normal_argb, 0, &mut fn_col).is_err()
+            || env.get_int_array_region(fill_selected_argb, 0, &mut fs_col).is_err()
+            || env.get_int_array_region(stroke_normal_argb, 0, &mut sn_col).is_err()
+            || env.get_int_array_region(stroke_selected_argb, 0, &mut ss_col).is_err()
+            || env.get_float_array_region(stroke_width_normal, 0, &mut swn).is_err()
+            || env.get_float_array_region(stroke_width_selected, 0, &mut sws).is_err()
+            || (pts_len > 0 && env.get_double_array_region(norm_points, 0, &mut pts).is_err()))
     {
-        return;
+        return None;
     }
 
     let mut rings = Vec::with_capacity(count);
@@ -426,7 +420,139 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeS
             stroke_width_selected: sws[i],
         });
     }
+    Some(rings)
+}
 
+#[cfg(any(target_os = "android", target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+fn parse_camera_frame(
+    env: &JNIEnv,
+    width: jint,
+    height: jint,
+    clear_argb: jint,
+    center_lng: jni::sys::jdouble,
+    center_lat: jni::sys::jdouble,
+    zoom: jni::sys::jdouble,
+    show_boundaries: jboolean,
+    selected_region_index: jint,
+    tile_keys: &JLongArray,
+    tile_rects: &JFloatArray,
+    pin_data: &JFloatArray,
+    pin_colors_argb: &JIntArray,
+    pin_active: &JBooleanArray,
+) -> Option<ahlan_backend_gl::CameraOverlayFrame> {
+    let t_count = env.get_array_length(tile_keys).unwrap_or(0).max(0) as usize;
+    let rect_len = env.get_array_length(tile_rects).unwrap_or(0).max(0) as usize;
+    let stride = if t_count > 0 && rect_len >= t_count * 8 { 8 } else { 4 };
+    let mut keys_vec = vec![0i64; t_count];
+    let mut rects_vec = vec![0f32; t_count * stride];
+    if t_count > 0
+        && (rect_len < t_count * stride
+            || env.get_long_array_region(tile_keys, 0, &mut keys_vec).is_err()
+            || env.get_float_array_region(tile_rects, 0, &mut rects_vec).is_err())
+    {
+        return None;
+    }
+    let tiles: Vec<ahlan_backend_gl::CameraTileCmd> = (0..t_count)
+        .map(|i| {
+            let b = i * stride;
+            if stride == 8 {
+                ahlan_backend_gl::CameraTileCmd {
+                    tile_key: keys_vec[i] as u64,
+                    x: rects_vec[b],
+                    y: rects_vec[b + 1],
+                    w: rects_vec[b + 2],
+                    h: rects_vec[b + 3],
+                    u0: rects_vec[b + 4],
+                    v0: rects_vec[b + 5],
+                    u_span: rects_vec[b + 6],
+                    v_span: rects_vec[b + 7],
+                }
+            } else {
+                ahlan_backend_gl::CameraTileCmd {
+                    tile_key: keys_vec[i] as u64,
+                    x: rects_vec[b],
+                    y: rects_vec[b + 1],
+                    w: rects_vec[b + 2],
+                    h: rects_vec[b + 3],
+                    u0: 0.0,
+                    v0: 0.0,
+                    u_span: 1.0,
+                    v_span: 1.0,
+                }
+            }
+        })
+        .collect();
+
+    let pin_count = env.get_array_length(pin_colors_argb).unwrap_or(0).max(0) as usize;
+    let mut pin_floats = vec![0f32; pin_count * 3];
+    let mut pin_cols = vec![0i32; pin_count];
+    let mut pin_act = vec![0u8; pin_count];
+    if pin_count > 0
+        && (env.get_float_array_region(pin_data, 0, &mut pin_floats).is_err()
+            || env.get_int_array_region(pin_colors_argb, 0, &mut pin_cols).is_err()
+            || env.get_boolean_array_region(pin_active, 0, &mut pin_act).is_err())
+    {
+        return None;
+    }
+    let pins: Vec<PinDrawCmd> = (0..pin_count)
+        .map(|i| PinDrawCmd {
+            x: pin_floats[i * 3],
+            y: pin_floats[i * 3 + 1],
+            radius: pin_floats[i * 3 + 2],
+            color_rgba: argb_to_rgba(pin_cols[i]),
+            active: pin_act[i] != 0,
+        })
+        .collect();
+
+    Some(ahlan_backend_gl::CameraOverlayFrame {
+        width: width as u32,
+        height: height as u32,
+        clear_rgba: argb_to_rgba(clear_argb),
+        center_lng,
+        center_lat,
+        zoom,
+        show_boundaries: show_boundaries != 0,
+        selected_region_index,
+        tiles,
+        pins,
+    })
+}
+
+#[cfg(target_os = "android")]
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeSurfaceSetStaticPolygons(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    region_indices: JIntArray,
+    ring_counts: JIntArray,
+    norm_points: jni::objects::JDoubleArray,
+    fill_normal_argb: JIntArray,
+    fill_selected_argb: JIntArray,
+    stroke_normal_argb: JIntArray,
+    stroke_selected_argb: JIntArray,
+    stroke_width_normal: JFloatArray,
+    stroke_width_selected: JFloatArray,
+) {
+    if handle == 0 {
+        return;
+    }
+    let Some(rings) = parse_static_polygons(
+        &env,
+        &region_indices,
+        &ring_counts,
+        &norm_points,
+        &fill_normal_argb,
+        &fill_selected_argb,
+        &stroke_normal_argb,
+        &stroke_selected_argb,
+        &stroke_width_normal,
+        &stroke_width_selected,
+    ) else {
+        return;
+    };
     let s = unsafe { &*(handle as *mut android_egl::AndroidGlSurface) };
     s.set_static_polygons(rings);
 }
@@ -455,57 +581,23 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeS
     if handle == 0 || width <= 0 || height <= 0 {
         return;
     }
-    let t_count = env.get_array_length(&tile_keys).unwrap_or(0).max(0) as usize;
-    let mut keys_vec = vec![0i64; t_count];
-    let mut rects_vec = vec![0f32; t_count * 4];
-    if t_count > 0
-        && (env.get_long_array_region(&tile_keys, 0, &mut keys_vec).is_err()
-            || env.get_float_array_region(&tile_rects, 0, &mut rects_vec).is_err())
-    {
-        return;
-    }
-    let tiles: Vec<TileDrawCmd> = (0..t_count)
-        .map(|i| TileDrawCmd {
-            tile_key: keys_vec[i] as u64,
-            x: rects_vec[i * 4],
-            y: rects_vec[i * 4 + 1],
-            w: rects_vec[i * 4 + 2],
-            h: rects_vec[i * 4 + 3],
-        })
-        .collect();
-
-    let pin_count = env.get_array_length(&pin_colors_argb).unwrap_or(0).max(0) as usize;
-    let mut pin_floats = vec![0f32; pin_count * 3];
-    let mut pin_cols = vec![0i32; pin_count];
-    let mut pin_act = vec![0u8; pin_count];
-    if pin_count > 0
-        && (env.get_float_array_region(&pin_data, 0, &mut pin_floats).is_err()
-            || env.get_int_array_region(&pin_colors_argb, 0, &mut pin_cols).is_err()
-            || env.get_boolean_array_region(&pin_active, 0, &mut pin_act).is_err())
-    {
-        return;
-    }
-    let pins: Vec<PinDrawCmd> = (0..pin_count)
-        .map(|i| PinDrawCmd {
-            x: pin_floats[i * 3],
-            y: pin_floats[i * 3 + 1],
-            radius: pin_floats[i * 3 + 2],
-            color_rgba: argb_to_rgba(pin_cols[i]),
-            active: pin_act[i] != 0,
-        })
-        .collect();
-
-    let frame = ahlan_backend_gl::CameraOverlayFrame {
-        width: width as u32,
-        height: height as u32,
-        clear_rgba: argb_to_rgba(clear_argb),
+    let Some(frame) = parse_camera_frame(
+        &env,
+        width,
+        height,
+        clear_argb,
         center_lng,
         center_lat,
         zoom,
-        show_boundaries: show_boundaries != 0,
+        show_boundaries,
         selected_region_index,
-        tiles,
-        pins,
+        &tile_keys,
+        &tile_rects,
+        &pin_data,
+        &pin_colors_argb,
+        &pin_active,
+    ) else {
+        return;
     };
     let s = unsafe { &*(handle as *mut android_egl::AndroidGlSurface) };
     s.render_camera_frame(frame);
@@ -745,57 +837,20 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     if handle == 0 {
         return;
     }
-    let count = env.get_array_length(&ring_counts).unwrap_or(0).max(0) as usize;
-    let pts_len = env.get_array_length(&norm_points).unwrap_or(0).max(0) as usize;
-    let mut reg_idx = vec![0i32; count];
-    let mut r_counts = vec![0i32; count];
-    let mut fn_col = vec![0i32; count];
-    let mut fs_col = vec![0i32; count];
-    let mut sn_col = vec![0i32; count];
-    let mut ss_col = vec![0i32; count];
-    let mut swn = vec![0f32; count];
-    let mut sws = vec![0f32; count];
-    let mut pts = vec![0f64; pts_len];
-
-    if count > 0
-        && (env.get_int_array_region(&region_indices, 0, &mut reg_idx).is_err()
-            || env.get_int_array_region(&ring_counts, 0, &mut r_counts).is_err()
-            || env.get_int_array_region(&fill_normal_argb, 0, &mut fn_col).is_err()
-            || env.get_int_array_region(&fill_selected_argb, 0, &mut fs_col).is_err()
-            || env.get_int_array_region(&stroke_normal_argb, 0, &mut sn_col).is_err()
-            || env.get_int_array_region(&stroke_selected_argb, 0, &mut ss_col).is_err()
-            || env.get_float_array_region(&stroke_width_normal, 0, &mut swn).is_err()
-            || env.get_float_array_region(&stroke_width_selected, 0, &mut sws).is_err()
-            || (pts_len > 0 && env.get_double_array_region(&norm_points, 0, &mut pts).is_err()))
-    {
+    let Some(rings) = parse_static_polygons(
+        &env,
+        &region_indices,
+        &ring_counts,
+        &norm_points,
+        &fill_normal_argb,
+        &fill_selected_argb,
+        &stroke_normal_argb,
+        &stroke_selected_argb,
+        &stroke_width_normal,
+        &stroke_width_selected,
+    ) else {
         return;
-    }
-
-    let mut rings = Vec::with_capacity(count);
-    let mut cursor = 0usize;
-    for i in 0..count {
-        let n = r_counts[i].max(0) as usize;
-        let end = cursor.saturating_add(n * 2);
-        if end > pts.len() {
-            break;
-        }
-        let mut norm_pts = Vec::with_capacity(n);
-        for j in 0..n {
-            norm_pts.push([pts[cursor + j * 2], pts[cursor + j * 2 + 1]]);
-        }
-        cursor = end;
-        rings.push(ahlan_backend_gl::StaticPolygonRing {
-            region_index: reg_idx[i],
-            norm_points: norm_pts,
-            fill_normal: argb_to_rgba(fn_col[i]),
-            fill_selected: argb_to_rgba(fs_col[i]),
-            stroke_normal: argb_to_rgba(sn_col[i]),
-            stroke_selected: argb_to_rgba(ss_col[i]),
-            stroke_width_normal: swn[i],
-            stroke_width_selected: sws[i],
-        });
-    }
-
+    };
     let s = unsafe { &*(handle as *mut linux_egl::LinuxOffscreenGl) };
     s.set_static_polygons(rings);
 }
@@ -831,57 +886,23 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     let Ok(out_cap) = env.get_direct_buffer_capacity(&out_rgba) else {
         return JNI_FALSE;
     };
-    let t_count = env.get_array_length(&tile_keys).unwrap_or(0).max(0) as usize;
-    let mut keys_vec = vec![0i64; t_count];
-    let mut rects_vec = vec![0f32; t_count * 4];
-    if t_count > 0
-        && (env.get_long_array_region(&tile_keys, 0, &mut keys_vec).is_err()
-            || env.get_float_array_region(&tile_rects, 0, &mut rects_vec).is_err())
-    {
-        return JNI_FALSE;
-    }
-    let tiles: Vec<TileDrawCmd> = (0..t_count)
-        .map(|i| TileDrawCmd {
-            tile_key: keys_vec[i] as u64,
-            x: rects_vec[i * 4],
-            y: rects_vec[i * 4 + 1],
-            w: rects_vec[i * 4 + 2],
-            h: rects_vec[i * 4 + 3],
-        })
-        .collect();
-
-    let pin_count = env.get_array_length(&pin_colors_argb).unwrap_or(0).max(0) as usize;
-    let mut pin_floats = vec![0f32; pin_count * 3];
-    let mut pin_cols = vec![0i32; pin_count];
-    let mut pin_act = vec![0u8; pin_count];
-    if pin_count > 0
-        && (env.get_float_array_region(&pin_data, 0, &mut pin_floats).is_err()
-            || env.get_int_array_region(&pin_colors_argb, 0, &mut pin_cols).is_err()
-            || env.get_boolean_array_region(&pin_active, 0, &mut pin_act).is_err())
-    {
-        return JNI_FALSE;
-    }
-    let pins: Vec<PinDrawCmd> = (0..pin_count)
-        .map(|i| PinDrawCmd {
-            x: pin_floats[i * 3],
-            y: pin_floats[i * 3 + 1],
-            radius: pin_floats[i * 3 + 2],
-            color_rgba: argb_to_rgba(pin_cols[i]),
-            active: pin_act[i] != 0,
-        })
-        .collect();
-
-    let frame = ahlan_backend_gl::CameraOverlayFrame {
-        width: width as u32,
-        height: height as u32,
-        clear_rgba: argb_to_rgba(clear_argb),
+    let Some(frame) = parse_camera_frame(
+        &env,
+        width,
+        height,
+        clear_argb,
         center_lng,
         center_lat,
         zoom,
-        show_boundaries: show_boundaries != 0,
+        show_boundaries,
         selected_region_index,
-        tiles,
-        pins,
+        &tile_keys,
+        &tile_rects,
+        &pin_data,
+        &pin_colors_argb,
+        &pin_active,
+    ) else {
+        return JNI_FALSE;
     };
     let s = unsafe { &*(handle as *mut linux_egl::LinuxOffscreenGl) };
     if s.render_camera_frame(frame, out_ptr, out_cap) {

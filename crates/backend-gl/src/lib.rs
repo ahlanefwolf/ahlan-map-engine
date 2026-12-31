@@ -26,6 +26,19 @@ pub struct StaticPolygonRing {
     pub stroke_width_selected: f32,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CameraTileCmd {
+    pub tile_key: u64,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub u0: f32,
+    pub v0: f32,
+    pub u_span: f32,
+    pub v_span: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct CameraOverlayFrame {
     pub width: u32,
@@ -36,7 +49,7 @@ pub struct CameraOverlayFrame {
     pub zoom: f64,
     pub show_boundaries: bool,
     pub selected_region_index: i32,
-    pub tiles: Vec<ahlan_map_core::TileDrawCmd>,
+    pub tiles: Vec<CameraTileCmd>,
     pub pins: Vec<ahlan_map_core::PinDrawCmd>,
 }
 
@@ -79,6 +92,7 @@ pub struct GlMapBackend {
     poly_vbo: Option<glow::Buffer>,
     static_polys: Option<StaticPolygonGpu>,
     u_rect: Option<glow::UniformLocation>,
+    u_uv_rect: Option<glow::UniformLocation>,
     u_viewport: Option<glow::UniformLocation>,
     u_color: Option<glow::UniformLocation>,
     u_mode: Option<glow::UniformLocation>,
@@ -107,6 +121,7 @@ const VS_GLSL_ES100: &str = r#"
 attribute vec2 aPos;
 attribute vec2 aUv;
 uniform vec4 uRect;
+uniform vec4 uUvRect;
 uniform vec2 uViewport;
 uniform float uWorldSpace;
 varying vec2 vUv;
@@ -114,7 +129,7 @@ void main() {
     vec2 px = mix(uRect.xy + aPos * uRect.zw, aPos, uWorldSpace);
     vec2 ndc = (px / uViewport) * 2.0 - 1.0;
     gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
-    vUv = aUv;
+    vUv = uUvRect.xy + aUv * uUvRect.zw;
 }
 "#;
 
@@ -144,6 +159,7 @@ const VS_GLSL_140: &str = r#"
 in vec2 aPos;
 in vec2 aUv;
 uniform vec4 uRect;
+uniform vec4 uUvRect;
 uniform vec2 uViewport;
 uniform float uWorldSpace;
 out vec2 vUv;
@@ -151,7 +167,7 @@ void main() {
     vec2 px = mix(uRect.xy + aPos * uRect.zw, aPos, uWorldSpace);
     vec2 ndc = (px / uViewport) * 2.0 - 1.0;
     gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
-    vUv = aUv;
+    vUv = uUvRect.xy + aUv * uUvRect.zw;
 }
 "#;
 
@@ -190,6 +206,7 @@ impl GlMapBackend {
             poly_vbo: None,
             static_polys: None,
             u_rect: None,
+            u_uv_rect: None,
             u_viewport: None,
             u_color: None,
             u_mode: None,
@@ -349,7 +366,7 @@ impl GlMapBackend {
             }
             self.gl.uniform_2_f32(self.u_viewport.as_ref(), self.width as f32, self.height as f32);
 
-            // 1. Textured OSM tile quads
+            // 1. Textured OSM tile quads (supports UV sub-rect for seamless parent tile fallback)
             if let Some(vbo) = self.vbo {
                 self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
                 Self::bind_pos_uv_attribs(&self.gl);
@@ -360,9 +377,11 @@ impl GlMapBackend {
                 if let Some(tex) = self.textures.get(&cmd.tile_key).copied() {
                     self.gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                     self.gl.uniform_4_f32(self.u_rect.as_ref(), cmd.x, cmd.y, cmd.w, cmd.h);
+                    self.gl.uniform_4_f32(self.u_uv_rect.as_ref(), cmd.u0, cmd.v0, cmd.u_span, cmd.v_span);
                     self.gl.draw_arrays(glow::TRIANGLES, 0, 6);
                 }
             }
+            self.gl.uniform_4_f32(self.u_uv_rect.as_ref(), 0.0, 0.0, 1.0, 1.0);
 
             // 2. GPU-resident static polygons transformed via `uRect = (tx, ty, scale, scale)`
             if frame.show_boundaries {
@@ -616,6 +635,7 @@ impl RenderBackend for GlMapBackend {
             self.gl.viewport(0, 0, self.width as i32, self.height as i32);
 
             self.u_rect = self.gl.get_uniform_location(program, "uRect");
+            self.u_uv_rect = self.gl.get_uniform_location(program, "uUvRect");
             self.u_viewport = self.gl.get_uniform_location(program, "uViewport");
             self.u_color = self.gl.get_uniform_location(program, "uColor");
             self.u_mode = self.gl.get_uniform_location(program, "uMode");
@@ -705,6 +725,7 @@ impl RenderBackend for GlMapBackend {
             }
             self.gl.uniform_1_f32(self.u_world_space.as_ref(), 0.0);
             self.gl.uniform_1_f32(self.u_mode.as_ref(), 0.0);
+            self.gl.uniform_4_f32(self.u_uv_rect.as_ref(), 0.0, 0.0, 1.0, 1.0);
             for cmd in &scene.tiles {
                 if let Some(tex) = self.textures.get(&cmd.tile_key).copied() {
                     self.gl.bind_texture(glow::TEXTURE_2D, Some(tex));
