@@ -13,6 +13,7 @@ Adaptive Cross-Platform 2D OSM Map Rendering Engine written in Rust (targeting A
 - `crates/core` (`ahlan-map-core`) — Shared core: hardware capability discovery, rendering backend trait, scene draw types, adaptive backend selector (with hysteresis), Web Mercator camera & tile math, and frame-time ring-buffer profiler.
 - `crates/backend-cpu` (`ahlan-backend-cpu`) — Pure-Rust software raster backend powered by `tiny-skia` (tiles, polygons, teardrop pins, active halo).
 - `crates/backend-gl` (`ahlan-backend-gl`) — Window-system-agnostic OpenGL / OpenGL ES backend powered by `glow` (auto GLSL ES 1.00 / 1.40, device capability query, reused VAO/VBO, explicit texture lifecycle).
+- `crates/tile-pipeline` (`ahlan-tile-pipeline`) — Non-blocking OSM raster tile pipeline: PNG/JPEG/WebP decode, bounded worker pool, atomic disk cache, adaptive byte-budget LRU cache, and parent-tile fallback UVs.
 - `crates/probe-cli` (`ahlan-probe`) — Validation CLI outputting real hardware capabilities, backend decision, and a CPU raster smoke benchmark.
 
 ## Roadmap
@@ -21,7 +22,7 @@ Adaptive Cross-Platform 2D OSM Map Rendering Engine written in Rust (targeting A
 | :--- | :--- | :--- |
 | 1 | Hardware capability detection + backend abstraction + profiler | **Done** |
 | 2 | CPU raster (`tiny-skia`) + OpenGL/OpenGL ES (`glow`) backend | **Done** |
-| 3 | Async OSM raster tile pipeline + adaptive byte-budget LRU cache | Planned |
+| 3 | Async OSM raster tile pipeline + adaptive byte-budget LRU cache | **Done** |
 | 4 | Vulkan backend (opt-in when validated faster/more stable than GL) | Planned |
 | 5 | Adaptive controller with runtime health & hysteresis migration | Planned |
 | 6 | Repeatable 8-scenario benchmark suite (P95/P99, latency, RAM) | Planned |
