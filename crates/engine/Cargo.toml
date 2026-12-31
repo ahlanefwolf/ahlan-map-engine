@@ -1,0 +1,12 @@
+[package]
+name = "ahlan-map-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ahlan-map-core = { path = "../core" }
+ahlan-backend-cpu = { path = "../backend-cpu" }
+ahlan-tile-pipeline = { path = "../tile-pipeline" }
+serde.workspace = true

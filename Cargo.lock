@@ -47,6 +47,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahlan-map-engine"
+version = "0.1.0"
+dependencies = [
+ "ahlan-backend-cpu",
+ "ahlan-map-core",
+ "ahlan-tile-pipeline",
+ "serde",
+]
+
+[[package]]
 name = "ahlan-probe"
 version = "0.1.0"
 dependencies = [

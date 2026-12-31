@@ -6,6 +6,7 @@ members = [
     "crates/backend-gl",
     "crates/backend-vulkan",
     "crates/tile-pipeline",
+    "crates/engine",
     "crates/probe-cli",
 ]
 
