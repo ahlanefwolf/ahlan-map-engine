@@ -73,8 +73,10 @@ name = "ahlan-map-ffi"
 version = "0.1.0"
 dependencies = [
  "ahlan-backend-cpu",
+ "ahlan-backend-gl",
  "ahlan-backend-vulkan",
  "ahlan-map-core",
+ "glow",
  "jni",
  "serde",
  "serde_json",

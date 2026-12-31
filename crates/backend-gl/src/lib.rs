@@ -162,7 +162,7 @@ impl GlMapBackend {
             return Err(RenderError::ResourceAllocationFailed("rgb565 byte length mismatch".into()));
         }
         unsafe {
-            let tex = self.get_or_create_texture(key)?;
+            let _tex = self.get_or_create_texture(key)?;
             self.gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
