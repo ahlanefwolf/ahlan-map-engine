@@ -65,6 +65,7 @@ fn run_cpu_smoke_benchmark() -> CpuBenchResult {
             let ox = 120.0 + (i as f32) * 190.0;
             let oy = 140.0 + (i as f32) * 45.0;
             PolygonDrawCmd {
+                shape_id: i as u64 + 1,
                 points: vec![
                     [ox, oy],
                     [ox + 160.0, oy + 20.0],

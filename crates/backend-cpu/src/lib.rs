@@ -248,6 +248,7 @@ mod tests {
                 h: 64.0,
             }],
             polygons: vec![PolygonDrawCmd {
+                shape_id: 1,
                 points: vec![[80.0, 80.0], [180.0, 80.0], [180.0, 180.0], [80.0, 180.0]],
                 fill_rgba: [200, 40, 40, 180],
                 stroke_rgba: [255, 255, 255, 255],

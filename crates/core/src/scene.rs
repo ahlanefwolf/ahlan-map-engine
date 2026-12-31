@@ -11,6 +11,9 @@ pub struct TileDrawCmd {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolygonDrawCmd {
+    /// Optional stable identifier for caching ear-clipping triangulation across pan/zoom frames.
+    #[serde(default)]
+    pub shape_id: u64,
     pub points: Vec<[f32; 2]>,
     pub fill_rgba: [u8; 4],
     pub stroke_rgba: [u8; 4],

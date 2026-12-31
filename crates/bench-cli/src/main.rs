@@ -59,6 +59,7 @@ fn build_scene(w: u32, h: u32, tile_count: usize, poly_count: usize, pin_count: 
             let ox = 40.0 + ((i % 5) as f32) * 210.0;
             let oy = 50.0 + ((i / 5) as f32) * 180.0;
             PolygonDrawCmd {
+                shape_id: i as u64 + 1,
                 points: vec![
                     [ox, oy],
                     [ox + 150.0, oy + 15.0],

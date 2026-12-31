@@ -227,6 +227,7 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeR
         }
         cursor = end;
         polygons.push(PolygonDrawCmd {
+            shape_id: (i as u64 + 1) | ((n as u64) << 32),
             points,
             fill_rgba: argb_to_rgba(fills_vec[i]),
             stroke_rgba: argb_to_rgba(strokes_vec[i]),
@@ -443,6 +444,7 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeS
         }
         cursor = end;
         polygons.push(PolygonDrawCmd {
+            shape_id: (i as u64 + 1) | ((n as u64) << 32),
             points,
             fill_rgba: argb_to_rgba(fills_vec[i]),
             stroke_rgba: argb_to_rgba(strokes_vec[i]),

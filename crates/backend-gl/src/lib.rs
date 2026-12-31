@@ -33,6 +33,7 @@ pub struct GlMapBackend {
     textures: HashMap<u64, glow::Texture>,
     poly_scratch: Vec<f32>,
     earcut_coords: Vec<f64>,
+    earcut_cache: HashMap<(u64, usize), Vec<usize>>,
     pending_scene: Option<SceneFrame>,
 }
 
@@ -142,6 +143,7 @@ impl GlMapBackend {
             textures: HashMap::new(),
             poly_scratch: Vec::with_capacity(8192),
             earcut_coords: Vec::with_capacity(2048),
+            earcut_cache: HashMap::new(),
             pending_scene: None,
         }
     }
@@ -426,17 +428,39 @@ impl RenderBackend for GlMapBackend {
                         if n < 3 {
                             continue;
                         }
-                        // Exact ear-clipping triangulation for concave county polygons (zero fan spikes!)
+                        // Exact ear-clipping triangulation cached by (shape_id, vertex_count)
+                        // so pan/drag/pinch/zoom reuse triangles with ZERO re-triangulation!
                         if poly.fill_rgba[3] > 0 {
-                            self.earcut_coords.clear();
-                            for pt in &poly.points {
-                                self.earcut_coords.push(pt[0] as f64);
-                                self.earcut_coords.push(pt[1] as f64);
-                            }
-                            if let Ok(indices) = earcutr::earcut(&self.earcut_coords, &[], 2) {
+                            let cache_key = (poly.shape_id, n);
+                            let use_cache = poly.shape_id != 0;
+                            let indices_opt = if use_cache && self.earcut_cache.contains_key(&cache_key) {
+                                self.earcut_cache.get(&cache_key)
+                            } else {
+                                self.earcut_coords.clear();
+                                for pt in &poly.points {
+                                    self.earcut_coords.push(pt[0] as f64);
+                                    self.earcut_coords.push(pt[1] as f64);
+                                }
+                                if let Ok(computed) = earcutr::earcut(&self.earcut_coords, &[], 2) {
+                                    if use_cache {
+                                        self.earcut_cache.insert(cache_key, computed);
+                                        self.earcut_cache.get(&cache_key)
+                                    } else {
+                                        // Uncached shape_id == 0: store under transient key 0
+                                        self.earcut_cache.insert((0, n), computed);
+                                        self.earcut_cache.get(&(0, n))
+                                    }
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(indices) = indices_opt {
                                 self.poly_scratch.clear();
                                 self.poly_scratch.reserve(indices.len() * 4);
-                                for idx in indices {
+                                for &idx in indices {
+                                    if idx >= n {
+                                        continue;
+                                    }
                                     let pt = poly.points[idx];
                                     self.poly_scratch.push(pt[0]);
                                     self.poly_scratch.push(pt[1]);
@@ -542,6 +566,7 @@ impl RenderBackend for GlMapBackend {
                 self.gl.delete_program(prog);
             }
         }
+        self.earcut_cache.clear();
         self.pending_scene = None;
     }
 }
