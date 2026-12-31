@@ -32,6 +32,7 @@ pub struct GlMapBackend {
     u_world_space: Option<glow::UniformLocation>,
     textures: HashMap<u64, glow::Texture>,
     poly_scratch: Vec<f32>,
+    earcut_coords: Vec<f64>,
     pending_scene: Option<SceneFrame>,
 }
 
@@ -139,7 +140,8 @@ impl GlMapBackend {
             u_mode: None,
             u_world_space: None,
             textures: HashMap::new(),
-            poly_scratch: Vec::with_capacity(4096),
+            poly_scratch: Vec::with_capacity(8192),
+            earcut_coords: Vec::with_capacity(2048),
             pending_scene: None,
         }
     }
@@ -411,7 +413,7 @@ impl RenderBackend for GlMapBackend {
                 }
             }
 
-            // 2. Polygon fills (triangle fan) & borders (line loop) straight on GPU
+            // 2. Concave-safe Polygon fills (earcutr triangulation -> TRIANGLES) & clean borders (LINE_LOOP)
             if !scene.polygons.is_empty() {
                 if let Some(pvbo) = self.poly_vbo {
                     self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(pvbo));
@@ -420,33 +422,64 @@ impl RenderBackend for GlMapBackend {
                     self.gl.uniform_1_f32(self.u_mode.as_ref(), 1.0);
 
                     for poly in &scene.polygons {
-                        if poly.points.len() < 3 {
+                        let n = poly.points.len();
+                        if n < 3 {
                             continue;
                         }
-                        self.poly_scratch.clear();
-                        for pt in &poly.points {
-                            self.poly_scratch.push(pt[0]);
-                            self.poly_scratch.push(pt[1]);
-                            self.poly_scratch.push(0.0);
-                            self.poly_scratch.push(0.0);
-                        }
-                        self.gl.buffer_data_u8_slice(
-                            glow::ARRAY_BUFFER,
-                            Self::bytes_of_f32_slice(&self.poly_scratch),
-                            glow::DYNAMIC_DRAW,
-                        );
+                        // Exact ear-clipping triangulation for concave county polygons (zero fan spikes!)
                         if poly.fill_rgba[3] > 0 {
-                            let [fr, fg, fb, fa] = poly.fill_rgba;
-                            self.gl.uniform_4_f32(
-                                self.u_color.as_ref(),
-                                fr as f32 / 255.0,
-                                fg as f32 / 255.0,
-                                fb as f32 / 255.0,
-                                fa as f32 / 255.0,
-                            );
-                            self.gl.draw_arrays(glow::TRIANGLE_FAN, 0, poly.points.len() as i32);
+                            self.earcut_coords.clear();
+                            for pt in &poly.points {
+                                self.earcut_coords.push(pt[0] as f64);
+                                self.earcut_coords.push(pt[1] as f64);
+                            }
+                            if let Ok(indices) = earcutr::earcut(&self.earcut_coords, &[], 2) {
+                                self.poly_scratch.clear();
+                                self.poly_scratch.reserve(indices.len() * 4);
+                                for idx in indices {
+                                    let pt = poly.points[idx];
+                                    self.poly_scratch.push(pt[0]);
+                                    self.poly_scratch.push(pt[1]);
+                                    self.poly_scratch.push(0.0);
+                                    self.poly_scratch.push(0.0);
+                                }
+                                if !self.poly_scratch.is_empty() {
+                                    self.gl.buffer_data_u8_slice(
+                                        glow::ARRAY_BUFFER,
+                                        Self::bytes_of_f32_slice(&self.poly_scratch),
+                                        glow::DYNAMIC_DRAW,
+                                    );
+                                    let [fr, fg, fb, fa] = poly.fill_rgba;
+                                    self.gl.uniform_4_f32(
+                                        self.u_color.as_ref(),
+                                        fr as f32 / 255.0,
+                                        fg as f32 / 255.0,
+                                        fb as f32 / 255.0,
+                                        fa as f32 / 255.0,
+                                    );
+                                    self.gl.draw_arrays(
+                                        glow::TRIANGLES,
+                                        0,
+                                        (self.poly_scratch.len() / 4) as i32,
+                                    );
+                                }
+                            }
                         }
+                        // Clean closed border outline
                         if poly.stroke_rgba[3] > 0 && poly.stroke_width > 0.0 {
+                            self.poly_scratch.clear();
+                            self.poly_scratch.reserve(n * 4);
+                            for pt in &poly.points {
+                                self.poly_scratch.push(pt[0]);
+                                self.poly_scratch.push(pt[1]);
+                                self.poly_scratch.push(0.0);
+                                self.poly_scratch.push(0.0);
+                            }
+                            self.gl.buffer_data_u8_slice(
+                                glow::ARRAY_BUFFER,
+                                Self::bytes_of_f32_slice(&self.poly_scratch),
+                                glow::DYNAMIC_DRAW,
+                            );
                             let [sr, sg, sb, sa] = poly.stroke_rgba;
                             self.gl.uniform_4_f32(
                                 self.u_color.as_ref(),
@@ -456,7 +489,7 @@ impl RenderBackend for GlMapBackend {
                                 sa as f32 / 255.0,
                             );
                             self.gl.line_width(poly.stroke_width.clamp(1.0, 6.0));
-                            self.gl.draw_arrays(glow::LINE_LOOP, 0, poly.points.len() as i32);
+                            self.gl.draw_arrays(glow::LINE_LOOP, 0, n as i32);
                         }
                     }
                 }

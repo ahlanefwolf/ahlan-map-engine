@@ -7,4 +7,5 @@ repository.workspace = true
 
 [dependencies]
 ahlan-map-core = { path = "../core" }
+earcutr = "0.4"
 glow.workspace = true
