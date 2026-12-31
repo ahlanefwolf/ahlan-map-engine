@@ -606,7 +606,13 @@ impl RenderBackend for GlMapBackend {
             let poly_vbo = self.gl.create_buffer().ok();
 
             self.gl.enable(glow::BLEND);
-            self.gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            // Keep destination alpha at 1.0 (Porter-Duff SrcOver) so polygon fills never wash out!
+            self.gl.blend_func_separate(
+                glow::SRC_ALPHA,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+            );
             self.gl.viewport(0, 0, self.width as i32, self.height as i32);
 
             self.u_rect = self.gl.get_uniform_location(program, "uRect");
