@@ -1,0 +1,11 @@
+[package]
+name = "ahlan-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ahlan-map-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
