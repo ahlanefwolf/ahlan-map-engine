@@ -7,5 +7,6 @@ repository.workspace = true
 
 [dependencies]
 ahlan-map-core = { path = "../core" }
+ahlan-backend-cpu = { path = "../backend-cpu" }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,4 +1,5 @@
 use crate::capabilities::HardwareCapabilities;
+use crate::scene::SceneFrame;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -41,12 +42,15 @@ impl fmt::Display for RenderError {
 impl std::error::Error for RenderError {}
 
 /// Platform-agnostic rendering backend contract.
-/// Concrete backends (CPU `tiny-skia`, OpenGL/GLES `glow`, Vulkan) are added in Stages 2–4.
+/// Concrete backends: CPU (`ahlan-backend-cpu`), OpenGL/GLES (`ahlan-backend-gl`), Vulkan (Stage 4).
 pub trait RenderBackend: Send {
     fn kind(&self) -> BackendKind;
     fn strategy(&self) -> ExecutionStrategy;
     fn initialize(&mut self, width: u32, height: u32) -> Result<(), RenderError>;
     fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError>;
+    fn upload_tile(&mut self, key: u64, width: u32, height: u32, rgba: &[u8]) -> Result<(), RenderError>;
+    fn evict_tile(&mut self, key: u64);
+    fn submit_scene(&mut self, scene: &SceneFrame) -> Result<(), RenderError>;
     fn render_frame(&mut self) -> Result<(), RenderError>;
     fn shutdown(&mut self);
 }

@@ -10,15 +10,17 @@ Adaptive Cross-Platform 2D OSM Map Rendering Engine written in Rust (targeting A
 
 ## Workspace Structure
 
-- `crates/core` (`ahlan-map-core`) — Shared core: hardware capability discovery, rendering backend trait, adaptive backend selector (with hysteresis), Web Mercator camera & tile math, and frame-time ring-buffer profiler.
-- `crates/probe-cli` (`ahlan-probe`) — Stage 1 validation CLI that prints a JSON capability report and backend selection decision for the current machine.
+- `crates/core` (`ahlan-map-core`) — Shared core: hardware capability discovery, rendering backend trait, scene draw types, adaptive backend selector (with hysteresis), Web Mercator camera & tile math, and frame-time ring-buffer profiler.
+- `crates/backend-cpu` (`ahlan-backend-cpu`) — Pure-Rust software raster backend powered by `tiny-skia` (tiles, polygons, teardrop pins, active halo).
+- `crates/backend-gl` (`ahlan-backend-gl`) — Window-system-agnostic OpenGL / OpenGL ES backend powered by `glow` (auto GLSL ES 1.00 / 1.40, device capability query, reused VAO/VBO, explicit texture lifecycle).
+- `crates/probe-cli` (`ahlan-probe`) — Validation CLI outputting real hardware capabilities, backend decision, and a CPU raster smoke benchmark.
 
 ## Roadmap
 
 | Stage | Focus | Status |
 | :--- | :--- | :--- |
-| 1 | Hardware capability detection + backend abstraction + profiler | **In Progress** |
-| 2 | CPU raster (`tiny-skia`) + OpenGL/OpenGL ES (`glow`) backend | Planned |
+| 1 | Hardware capability detection + backend abstraction + profiler | **Done** |
+| 2 | CPU raster (`tiny-skia`) + OpenGL/OpenGL ES (`glow`) backend | **Done** |
 | 3 | Async OSM raster tile pipeline + adaptive byte-budget LRU cache | Planned |
 | 4 | Vulkan backend (opt-in when validated faster/more stable than GL) | Planned |
 | 5 | Adaptive controller with runtime health & hysteresis migration | Planned |

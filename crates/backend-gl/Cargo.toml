@@ -1,0 +1,10 @@
+[package]
+name = "ahlan-backend-gl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ahlan-map-core = { path = "../core" }
+glow.workspace = true
