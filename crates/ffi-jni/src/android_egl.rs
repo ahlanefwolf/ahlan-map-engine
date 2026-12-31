@@ -1,6 +1,6 @@
 #![cfg(target_os = "android")]
 
-use ahlan_backend_gl::GlMapBackend;
+use ahlan_backend_gl::{CameraOverlayFrame, GlMapBackend, StaticPolygonRing};
 use ahlan_map_core::{RenderBackend, SceneFrame};
 use jni::objects::JObject;
 use jni::JNIEnv;
@@ -105,7 +105,9 @@ enum SurfaceCmd {
         rgba: Vec<u8>,
     },
     EvictTile(u64),
+    SetStaticPolygons(Vec<StaticPolygonRing>),
     RenderScene(SceneFrame),
+    RenderCameraFrame(CameraOverlayFrame),
     Shutdown,
 }
 
@@ -169,9 +171,21 @@ impl AndroidGlSurface {
         }
     }
 
+    pub fn set_static_polygons(&self, rings: Vec<StaticPolygonRing>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(SurfaceCmd::SetStaticPolygons(rings));
+        }
+    }
+
     pub fn render_scene(&self, scene: SceneFrame) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(SurfaceCmd::RenderScene(scene));
+        }
+    }
+
+    pub fn render_camera_frame(&self, frame: CameraOverlayFrame) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(SurfaceCmd::RenderCameraFrame(frame));
         }
     }
 
@@ -268,8 +282,12 @@ fn run_gles_loop(win: SendWindowPtr, rx: Receiver<SurfaceCmd>, init_w: u32, init
                 Err(_) => break,
             };
             let mut pending_scene: Option<SceneFrame> = None;
+            let mut pending_cam_frame: Option<CameraOverlayFrame> = None;
 
-            let mut apply_cmd = |cmd: SurfaceCmd, run_flag: &mut bool, scene_slot: &mut Option<SceneFrame>| {
+            let mut apply_cmd = |cmd: SurfaceCmd,
+                                 run_flag: &mut bool,
+                                 scene_slot: &mut Option<SceneFrame>,
+                                 cam_slot: &mut Option<CameraOverlayFrame>| {
                 match cmd {
                     SurfaceCmd::Resize(w, h) => {
                         let _ = backend.resize(w, h);
@@ -280,8 +298,18 @@ fn run_gles_loop(win: SendWindowPtr, rx: Receiver<SurfaceCmd>, init_w: u32, init
                     SurfaceCmd::EvictTile(key) => {
                         backend.evict_tile(key);
                     }
+                    SurfaceCmd::SetStaticPolygons(rings) => {
+                        if let Err(err) = backend.upload_static_polygons(&rings) {
+                            log_error(&format!("upload_static_polygons failed: {err}"));
+                        }
+                    }
                     SurfaceCmd::RenderScene(scene) => {
+                        *cam_slot = None;
                         *scene_slot = Some(scene);
+                    }
+                    SurfaceCmd::RenderCameraFrame(frame) => {
+                        *scene_slot = None;
+                        *cam_slot = Some(frame);
                     }
                     SurfaceCmd::Shutdown => {
                         *run_flag = false;
@@ -289,16 +317,20 @@ fn run_gles_loop(win: SendWindowPtr, rx: Receiver<SurfaceCmd>, init_w: u32, init
                 }
             };
 
-            apply_cmd(first, &mut running, &mut pending_scene);
+            apply_cmd(first, &mut running, &mut pending_scene, &mut pending_cam_frame);
             while running {
                 match rx.try_recv() {
-                    Ok(next) => apply_cmd(next, &mut running, &mut pending_scene),
+                    Ok(next) => apply_cmd(next, &mut running, &mut pending_scene, &mut pending_cam_frame),
                     Err(_) => break,
                 }
             }
 
             if running {
-                if let Some(scene) = pending_scene {
+                if let Some(cam_frame) = pending_cam_frame {
+                    if backend.render_camera_frame(&cam_frame).is_ok() {
+                        eglSwapBuffers(display, egl_surface);
+                    }
+                } else if let Some(scene) = pending_scene {
                     if backend.submit_scene(&scene).is_ok() && backend.render_frame().is_ok() {
                         eglSwapBuffers(display, egl_surface);
                     }

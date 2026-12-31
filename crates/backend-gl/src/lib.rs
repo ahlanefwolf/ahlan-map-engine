@@ -11,10 +11,62 @@ pub struct GlDeviceInfo {
     pub max_texture_size: i32,
 }
 
+const STATIC_POLY_SCALE: f64 = 65536.0;
+
+#[derive(Debug, Clone)]
+pub struct StaticPolygonRing {
+    pub region_index: i32,
+    /// Web Mercator normalized coords `0.0..1.0` in `f64` (projected once on load).
+    pub norm_points: Vec<[f64; 2]>,
+    pub fill_normal: [u8; 4],
+    pub fill_selected: [u8; 4],
+    pub stroke_normal: [u8; 4],
+    pub stroke_selected: [u8; 4],
+    pub stroke_width_normal: f32,
+    pub stroke_width_selected: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CameraOverlayFrame {
+    pub width: u32,
+    pub height: u32,
+    pub clear_rgba: [u8; 4],
+    pub center_lng: f64,
+    pub center_lat: f64,
+    pub zoom: f64,
+    pub show_boundaries: bool,
+    pub selected_region_index: i32,
+    pub tiles: Vec<ahlan_map_core::TileDrawCmd>,
+    pub pins: Vec<ahlan_map_core::PinDrawCmd>,
+}
+
+struct UploadedStaticRing {
+    region_index: i32,
+    fill_first: i32,
+    fill_count: i32,
+    stroke_first: i32,
+    stroke_count: i32,
+    fill_normal: [f32; 4],
+    fill_selected: [f32; 4],
+    stroke_normal: [f32; 4],
+    stroke_selected: [f32; 4],
+    stroke_width_normal: f32,
+    stroke_width_selected: f32,
+}
+
+struct StaticPolygonGpu {
+    origin_x: f64,
+    origin_y: f64,
+    fill_vbo: glow::Buffer,
+    stroke_vbo: glow::Buffer,
+    rings: Vec<UploadedStaticRing>,
+}
+
 /// Window-system-agnostic OpenGL / OpenGL ES backend built on `glow`.
 /// Supports:
 /// - Textured OSM raster tile quads (RGBA8 & RGB565 for low-RAM Android GPUs)
-/// - Filled & stroked polygon overlays (dynamic GPU vertex buffer, zero HWUI Path tessellation)
+/// - GPU-resident static polygon overlays transformed by camera uniform (ZERO per-frame vertex upload!)
+/// - Filled & stroked polygon overlays (dynamic fallback buffer)
 /// - Anti-aliased SDF circular pins with crisp white border
 pub struct GlMapBackend {
     gl: glow::Context,
@@ -25,6 +77,7 @@ pub struct GlMapBackend {
     vao: Option<glow::VertexArray>,
     vbo: Option<glow::Buffer>,
     poly_vbo: Option<glow::Buffer>,
+    static_polys: Option<StaticPolygonGpu>,
     u_rect: Option<glow::UniformLocation>,
     u_viewport: Option<glow::UniformLocation>,
     u_color: Option<glow::UniformLocation>,
@@ -135,6 +188,7 @@ impl GlMapBackend {
             vao: None,
             vbo: None,
             poly_vbo: None,
+            static_polys: None,
             u_rect: None,
             u_viewport: None,
             u_color: None,
@@ -154,6 +208,244 @@ impl GlMapBackend {
 
     pub fn cached_texture_count(&self) -> usize {
         self.textures.len()
+    }
+
+    /// Uploads static region polygons (normalized Web Mercator `0..1`) ONCE into `GL_STATIC_DRAW` VRAM.
+    /// Subsequent camera pan/zoom/pinch frames transform them purely in the GPU vertex shader via `uRect`!
+    pub fn upload_static_polygons(&mut self, rings: &[StaticPolygonRing]) -> Result<(), RenderError> {
+        unsafe {
+            if let Some(old) = self.static_polys.take() {
+                self.gl.delete_buffer(old.fill_vbo);
+                self.gl.delete_buffer(old.stroke_vbo);
+            }
+            if rings.is_empty() {
+                return Ok(());
+            }
+            let mut origin_x = f64::INFINITY;
+            let mut origin_y = f64::INFINITY;
+            for r in rings {
+                for pt in &r.norm_points {
+                    if pt[0] < origin_x {
+                        origin_x = pt[0];
+                    }
+                    if pt[1] < origin_y {
+                        origin_y = pt[1];
+                    }
+                }
+            }
+            if !origin_x.is_finite() || !origin_y.is_finite() {
+                return Ok(());
+            }
+
+            let mut fill_verts: Vec<f32> = Vec::new();
+            let mut stroke_verts: Vec<f32> = Vec::new();
+            let mut uploaded: Vec<UploadedStaticRing> = Vec::with_capacity(rings.len());
+            let mut ear_coords: Vec<f64> = Vec::new();
+            let rgba_f32 = |c: [u8; 4]| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, c[3] as f32 / 255.0];
+
+            for r in rings {
+                let n = r.norm_points.len();
+                if n < 3 {
+                    continue;
+                }
+                ear_coords.clear();
+                ear_coords.reserve(n * 2);
+                let stroke_first = (stroke_verts.len() / 4) as i32;
+                for pt in &r.norm_points {
+                    let lx = (pt[0] - origin_x) * STATIC_POLY_SCALE;
+                    let ly = (pt[1] - origin_y) * STATIC_POLY_SCALE;
+                    ear_coords.push(lx);
+                    ear_coords.push(ly);
+                    stroke_verts.push(lx as f32);
+                    stroke_verts.push(ly as f32);
+                    stroke_verts.push(0.0);
+                    stroke_verts.push(0.0);
+                }
+                let stroke_count = n as i32;
+
+                let fill_first = (fill_verts.len() / 4) as i32;
+                let mut fill_count = 0i32;
+                if let Ok(indices) = earcutr::earcut(&ear_coords, &[], 2) {
+                    fill_verts.reserve(indices.len() * 4);
+                    for idx in indices {
+                        if idx >= n {
+                            continue;
+                        }
+                        let pt = r.norm_points[idx];
+                        fill_verts.push(((pt[0] - origin_x) * STATIC_POLY_SCALE) as f32);
+                        fill_verts.push(((pt[1] - origin_y) * STATIC_POLY_SCALE) as f32);
+                        fill_verts.push(0.0);
+                        fill_verts.push(0.0);
+                        fill_count += 1;
+                    }
+                }
+
+                uploaded.push(UploadedStaticRing {
+                    region_index: r.region_index,
+                    fill_first,
+                    fill_count,
+                    stroke_first,
+                    stroke_count,
+                    fill_normal: rgba_f32(r.fill_normal),
+                    fill_selected: rgba_f32(r.fill_selected),
+                    stroke_normal: rgba_f32(r.stroke_normal),
+                    stroke_selected: rgba_f32(r.stroke_selected),
+                    stroke_width_normal: r.stroke_width_normal,
+                    stroke_width_selected: r.stroke_width_selected,
+                });
+            }
+
+            let fill_vbo = self
+                .gl
+                .create_buffer()
+                .map_err(|e| RenderError::ResourceAllocationFailed(format!("static fill_vbo: {e}")))?;
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(fill_vbo));
+            self.gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                Self::bytes_of_f32_slice(&fill_verts),
+                glow::STATIC_DRAW,
+            );
+
+            let stroke_vbo = self
+                .gl
+                .create_buffer()
+                .map_err(|e| RenderError::ResourceAllocationFailed(format!("static stroke_vbo: {e}")))?;
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(stroke_vbo));
+            self.gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                Self::bytes_of_f32_slice(&stroke_verts),
+                glow::STATIC_DRAW,
+            );
+
+            self.static_polys = Some(StaticPolygonGpu {
+                origin_x,
+                origin_y,
+                fill_vbo,
+                stroke_vbo,
+                rings: uploaded,
+            });
+        }
+        Ok(())
+    }
+
+    /// Renders a full frame using GPU-resident static polygons transformed purely by camera uniform.
+    /// Zero per-frame polygon vertex upload, zero earcut, zero vertex Vec allocation!
+    pub fn render_camera_frame(&mut self, frame: &CameraOverlayFrame) -> Result<(), RenderError> {
+        let program = self
+            .program
+            .ok_or_else(|| RenderError::InitFailed("GL backend not initialized".into()))?;
+        if frame.width != self.width || frame.height != self.height {
+            self.resize(frame.width, frame.height)?;
+        }
+
+        unsafe {
+            let [r, g, b, a] = frame.clear_rgba;
+            self.gl.clear_color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+
+            self.gl.use_program(Some(program));
+            if let Some(v) = self.vao {
+                self.gl.bind_vertex_array(Some(v));
+            }
+            self.gl.uniform_2_f32(self.u_viewport.as_ref(), self.width as f32, self.height as f32);
+
+            // 1. Textured OSM tile quads
+            if let Some(vbo) = self.vbo {
+                self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                Self::bind_pos_uv_attribs(&self.gl);
+            }
+            self.gl.uniform_1_f32(self.u_world_space.as_ref(), 0.0);
+            self.gl.uniform_1_f32(self.u_mode.as_ref(), 0.0);
+            for cmd in &frame.tiles {
+                if let Some(tex) = self.textures.get(&cmd.tile_key).copied() {
+                    self.gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                    self.gl.uniform_4_f32(self.u_rect.as_ref(), cmd.x, cmd.y, cmd.w, cmd.h);
+                    self.gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                }
+            }
+
+            // 2. GPU-resident static polygons transformed via `uRect = (tx, ty, scale, scale)`
+            if frame.show_boundaries {
+                if let Some(layer) = self.static_polys.as_ref() {
+                    let ws = 256.0 * 2.0_f64.powf(frame.zoom);
+                    let cx = ((frame.center_lng + 180.0) / 360.0) * ws;
+                    let safe_lat = frame.center_lat.clamp(-85.0511, 85.0511);
+                    let rad = safe_lat.to_radians();
+                    let cy = ((1.0 - (rad.tan() + 1.0 / rad.cos()).ln() / std::f64::consts::PI) / 2.0) * ws;
+                    let scale = (ws / STATIC_POLY_SCALE) as f32;
+                    let tx = (layer.origin_x * ws - cx + self.width as f64 * 0.5) as f32;
+                    let ty = (layer.origin_y * ws - cy + self.height as f64 * 0.5) as f32;
+
+                    self.gl.uniform_1_f32(self.u_world_space.as_ref(), 0.0);
+                    self.gl.uniform_1_f32(self.u_mode.as_ref(), 1.0);
+                    self.gl.uniform_4_f32(self.u_rect.as_ref(), tx, ty, scale, scale);
+
+                    // Fill pass (single VBO bind for all regions!)
+                    self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(layer.fill_vbo));
+                    Self::bind_pos_uv_attribs(&self.gl);
+                    for ring in &layer.rings {
+                        if ring.fill_count <= 0 {
+                            continue;
+                        }
+                        let col = if ring.region_index == frame.selected_region_index {
+                            ring.fill_selected
+                        } else {
+                            ring.fill_normal
+                        };
+                        if col[3] <= 0.0 {
+                            continue;
+                        }
+                        self.gl.uniform_4_f32(self.u_color.as_ref(), col[0], col[1], col[2], col[3]);
+                        self.gl.draw_arrays(glow::TRIANGLES, ring.fill_first, ring.fill_count);
+                    }
+
+                    // Stroke pass (single VBO bind for all regions!)
+                    self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(layer.stroke_vbo));
+                    Self::bind_pos_uv_attribs(&self.gl);
+                    for ring in &layer.rings {
+                        if ring.stroke_count < 3 {
+                            continue;
+                        }
+                        let is_sel = ring.region_index == frame.selected_region_index;
+                        let col = if is_sel { ring.stroke_selected } else { ring.stroke_normal };
+                        let sw = if is_sel { ring.stroke_width_selected } else { ring.stroke_width_normal };
+                        if col[3] <= 0.0 || sw <= 0.0 {
+                            continue;
+                        }
+                        self.gl.uniform_4_f32(self.u_color.as_ref(), col[0], col[1], col[2], col[3]);
+                        self.gl.line_width(sw.clamp(1.0, 6.0));
+                        self.gl.draw_arrays(glow::LINE_LOOP, ring.stroke_first, ring.stroke_count);
+                    }
+                }
+            }
+
+            // 3. Anti-aliased SDF circular pins with crisp white border
+            if let Some(vbo) = self.vbo {
+                self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                Self::bind_pos_uv_attribs(&self.gl);
+            }
+            self.gl.uniform_1_f32(self.u_world_space.as_ref(), 0.0);
+            self.gl.uniform_1_f32(self.u_mode.as_ref(), 2.0);
+            for pass_active in [false, true] {
+                for pin in &frame.pins {
+                    if pin.active != pass_active {
+                        continue;
+                    }
+                    let r = pin.radius.max(4.0);
+                    let [pr, pg, pb, pa] = pin.color_rgba;
+                    self.gl.uniform_4_f32(
+                        self.u_color.as_ref(),
+                        pr as f32 / 255.0,
+                        pg as f32 / 255.0,
+                        pb as f32 / 255.0,
+                        pa as f32 / 255.0,
+                    );
+                    self.gl.uniform_4_f32(self.u_rect.as_ref(), pin.x - r, pin.y - r * 2.0, r * 2.0, r * 2.0);
+                    self.gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Uploads a 16-bit `RGB565` opaque tile (50% less VRAM & faster upload on Android GLES).
@@ -552,6 +844,10 @@ impl RenderBackend for GlMapBackend {
         unsafe {
             for (_, tex) in self.textures.drain() {
                 self.gl.delete_texture(tex);
+            }
+            if let Some(old) = self.static_polys.take() {
+                self.gl.delete_buffer(old.fill_vbo);
+                self.gl.delete_buffer(old.stroke_vbo);
             }
             if let Some(pvbo) = self.poly_vbo.take() {
                 self.gl.delete_buffer(pvbo);
