@@ -1,4 +1,5 @@
 use ahlan_backend_cpu::CpuRasterBackend;
+use ahlan_backend_vulkan::{probe_vulkan_devices, VulkanProbeReport};
 use ahlan_map_core::{
     probe_capabilities, AdaptiveSelector, FrameMetricsSnapshot, FrameProfiler, MapCamera,
     PinDrawCmd, PolygonDrawCmd, RenderBackend, SceneFrame, TileDrawCmd,
@@ -21,6 +22,7 @@ struct CpuBenchResult {
 struct ProbeReport {
     capabilities: ahlan_map_core::HardwareCapabilities,
     backend_selection: ahlan_map_core::BackendSelection,
+    vulkan_probe: VulkanProbeReport,
     sample_viewport_tiles: ahlan_map_core::VisibleTileRange,
     cpu_benchmark: CpuBenchResult,
 }
@@ -127,12 +129,14 @@ fn run_cpu_smoke_benchmark() -> CpuBenchResult {
 fn main() {
     let capabilities = probe_capabilities();
     let backend_selection = AdaptiveSelector::select_initial(&capabilities);
+    let vulkan_probe = probe_vulkan_devices();
     let sample_viewport_tiles = MapCamera::default().visible_tiles(1280.0, 720.0);
     let cpu_benchmark = run_cpu_smoke_benchmark();
 
     let report = ProbeReport {
         capabilities,
         backend_selection,
+        vulkan_probe,
         sample_viewport_tiles,
         cpu_benchmark,
     };
