@@ -17,6 +17,7 @@ Adaptive Cross-Platform 2D OSM Map Rendering Engine written in Rust (targeting A
 - `crates/tile-pipeline` (`ahlan-tile-pipeline`) — Non-blocking OSM raster tile pipeline: PNG/JPEG/WebP decode, bounded worker pool, atomic disk cache, adaptive byte-budget LRU cache, and parent-tile fallback UVs.
 - `crates/engine` (`ahlan-map-engine`) — Adaptive controller orchestrating hardware capabilities, `TilePipeline`, `FrameProfiler`, `AdaptiveSelector` (hysteresis), memory pressure relief, thermal updates, and zero-crash fallback migration.
 - `crates/probe-cli` (`ahlan-probe`) — Validation CLI outputting real hardware capabilities, backend decision, Vulkan device probe, and a CPU raster smoke benchmark.
+- `crates/bench-cli` (`ahlan-bench`) — Repeatable 8-scenario benchmark suite measuring avg/P50/P95/P99 frame times and init overhead (see [COMPATIBILITY.md](COMPATIBILITY.md)).
 
 ## Roadmap
 
@@ -27,11 +28,12 @@ Adaptive Cross-Platform 2D OSM Map Rendering Engine written in Rust (targeting A
 | 3 | Async OSM raster tile pipeline + adaptive byte-budget LRU cache | **Done** |
 | 4 | Vulkan backend (opt-in when validated faster/more stable than GL) | **Done (probe + validated backend skeleton)** |
 | 5 | Adaptive controller with runtime health & hysteresis migration | **Done** |
-| 6 | Repeatable 8-scenario benchmark suite (P95/P99, latency, RAM) | Planned |
+| 6 | Repeatable 8-scenario benchmark suite (P95/P99, latency, RAM) | **Done** |
 
-## Quick Start (Stage 1)
+## Quick Start
 
 ```bash
-cargo test
-cargo run -p ahlan-probe
+cargo test --workspace
+cargo run --release -p ahlan-probe
+cargo run --release -p ahlan-bench
 ```

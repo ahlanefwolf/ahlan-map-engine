@@ -8,6 +8,7 @@ members = [
     "crates/tile-pipeline",
     "crates/engine",
     "crates/probe-cli",
+    "crates/bench-cli",
 ]
 
 [workspace.package]

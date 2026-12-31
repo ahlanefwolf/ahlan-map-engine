@@ -40,6 +40,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahlan-bench"
+version = "0.1.0"
+dependencies = [
+ "ahlan-backend-cpu",
+ "ahlan-backend-vulkan",
+ "ahlan-map-core",
+ "ahlan-map-engine",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ahlan-map-core"
 version = "0.1.0"
 dependencies = [
