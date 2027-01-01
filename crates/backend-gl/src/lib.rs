@@ -127,7 +127,7 @@ uniform vec4 uRect;
 uniform vec4 uUvRect;
 uniform vec2 uViewport;
 uniform float uWorldSpace;
-uniform float uMode;
+uniform mediump float uMode;
 uniform float uLineHalfWidth;
 varying vec2 vUv;
 void main() {
