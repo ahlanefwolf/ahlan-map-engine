@@ -5,9 +5,10 @@ use ahlan_map_core::RenderBackend;
 use glow::HasContext;
 use libloading::{Library, Symbol};
 use std::ffi::{c_void, CStr};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
-use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{BOOL, FreeLibrary, HANDLE, HWND, LPARAM, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
 use windows_sys::Win32::Graphics::OpenGL::{
     wglGetProcAddress, ChoosePixelFormat, DescribePixelFormat, SetPixelFormat, PFD_DRAW_TO_WINDOW,
@@ -15,8 +16,8 @@ use windows_sys::Win32::Graphics::OpenGL::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, UnregisterClassW,
-    CS_OWNDC, SWP_NOZORDER, SWP_NOMOVE, WS_POPUP, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, CS_OWNDC,
+    SWP_NOMOVE, SWP_NOZORDER, WS_POPUP, WNDCLASSW,
 };
 
 type Hdc = isize;
@@ -161,8 +162,7 @@ struct OffscreenSurface {
 
 impl OffscreenSurface {
     /// Re-asserts our WGL context on this dedicated render thread before any GL call.
-    unsafe fn ensure_current(&self) {
-        let Some(exts) = WglExts::load() else { return };
+    unsafe fn ensure_current(&self, exts: &WglExts) {
         let (dc, ctx) = match &self.surface {
             Surface::Pbuffer { dc, ctx, .. } | Surface::Window { dc, ctx, .. } => (*dc, *ctx),
         };
@@ -182,16 +182,14 @@ unsafe fn cleanup_surface(surface: &Surface, exts: &WglExts) {
             }
             if let Some(destroy) = exts.destroy_pbuffer { destroy(*buffer); }
         }
-        Surface::Window { hwnd, dc, ctx, atom } => {
+        Surface::Window { hwnd, dc, ctx, .. } => {
             (exts.make_current)(0, 0);
             if *ctx != 0 { (exts.delete_context)(*ctx); }
             if *hwnd != 0 {
                 ReleaseDC(*hwnd, *dc);
                 DestroyWindow(*hwnd);
             }
-            if *atom != 0 {
-                UnregisterClassW(*atom as *const u16, GetModuleHandleW(std::ptr::null()));
-            }
+            // Keep the registered window class atom alive for future OffscreenGl instances.
         }
     }
 }
@@ -210,21 +208,24 @@ unsafe extern "system" fn dummy_wndproc(
 /// avoiding SetPixelFormat on GetDC(0) (the shared desktop DC), which fails/misbehaves
 /// on some Intel WGL drivers.
 unsafe fn create_gl_hwnd(exts: &WglExts, w: i32, h: i32) -> Option<(HWND, Hdc, Hglrc, Atom)> {
-    static mut CLASS_ATOM: Atom = 0;
+    static CLASS_ATOM: AtomicU16 = AtomicU16::new(0);
     let hinstance = GetModuleHandleW(std::ptr::null());
     let class_name: [u16; 20] = [
         'A' as u16, 'h' as u16, 'l' as u16, 'a' as u16, 'n' as u16, 'G' as u16,
         'L' as u16, 'W' as u16, 'i' as u16, 'n' as u16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
-    if CLASS_ATOM == 0 {
+    let mut atom = CLASS_ATOM.load(Ordering::Acquire);
+    if atom == 0 {
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.style = CS_OWNDC;
         wc.lpfnWndProc = Some(dummy_wndproc);
         wc.hInstance = hinstance;
         wc.lpszClassName = class_name.as_ptr();
-        CLASS_ATOM = RegisterClassW(&wc);
+        atom = RegisterClassW(&wc);
+        if atom != 0 {
+            CLASS_ATOM.store(atom, Ordering::Release);
+        }
     }
-    let atom = CLASS_ATOM;
     if atom == 0 {
         eprintln!("[AhlanDesktopGL] RegisterClassW failed");
         return None;
@@ -549,11 +550,19 @@ unsafe fn run_desktop_gl_loop(
         let _ = ready_tx.send(None);
         return;
     };
-    pb.ensure_current();
+    pb.ensure_current(&exts);
 
-    // Keep opengl32.dll loaded for the lifetime of this thread.
-    let _opengl32 = unsafe { Library::new("opengl32.dll").ok() };
-    let opengl32_handle = unsafe { LoadLibraryW(windows_sys::core::w!("opengl32.dll")) };
+    // RAII guard for LoadLibraryW("opengl32.dll") so its refcount is released on every exit.
+    struct ModuleGuard(isize);
+    impl Drop for ModuleGuard {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe { FreeLibrary(self.0) };
+            }
+        }
+    }
+    let opengl32_guard = ModuleGuard(unsafe { LoadLibraryW(windows_sys::core::w!("opengl32.dll")) });
+    let opengl32_handle = opengl32_guard.0;
     let resolve = |name: &CStr| -> *const c_void {
         // Core OpenGL 1.1 functions MUST come from GetProcAddress(opengl32.dll);
         // wglGetProcAddress on some Windows drivers returns bogus pointers for them.
@@ -572,11 +581,14 @@ unsafe fn run_desktop_gl_loop(
         std::ptr::null()
     };
     let force_legacy = std::env::var("AHLAN_WIN_FORCE_LEGACY_GL").as_deref() == Ok("1");
-    let fake_version = if force_legacy {
-        Some(std::ffi::CString::new("2.1.0 - Legacy Intel Simulation").unwrap())
-    } else {
-        None
-    };
+    unsafe extern "system" fn fake_gl_get_string(name: u32) -> *const u8 {
+        match name {
+            glow::VERSION => b"2.1.0 - Legacy Intel Simulation\0".as_ptr(),
+            glow::RENDERER => b"Legacy Intel Simulation\0".as_ptr(),
+            glow::VENDOR => b"Simulated\0".as_ptr(),
+            _ => b"\0".as_ptr(),
+        }
+    }
     let resolve = if force_legacy {
         let inner = resolve;
         std::sync::Arc::new(move |name: &CStr| -> *const c_void {
@@ -594,7 +606,7 @@ unsafe fn run_desktop_gl_loop(
             }
             if s == b"glGetString\0" {
                 // Simulate GL 2.1 so GlMapBackend picks ES100 shaders and skips VAO.
-                return fake_version.as_ref().map(|c| c.as_ptr() as *const c_void).unwrap_or(std::ptr::null());
+                return fake_gl_get_string as *const c_void;
             }
             inner(name)
         }) as std::sync::Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>
@@ -670,7 +682,7 @@ unsafe fn run_desktop_gl_loop(
 
     let mut gl_scratch: Vec<u8> = Vec::with_capacity((pb.width * pb.height * 4) as usize);
     while let Ok(cmd) = rx.recv() {
-        pb.ensure_current();
+        pb.ensure_current(&exts);
         match cmd {
             DesktopGlCmd::UploadTile { key, width, height, rgba } => {
                 let _ = backend.upload_tile(key, width, height, &rgba);
@@ -690,10 +702,18 @@ unsafe fn run_desktop_gl_loop(
                     continue;
                 }
                 if fw != pb.width || fh != pb.height {
-                    if !pb.resize(&exts, fw, fh) {
-                        eprintln!("[AhlanDesktopGL] surface resize failed");
-                        let _ = reply.send(false);
-                        continue;
+                    // When rendering to an offscreen FBO, the underlying surface size is decoupled
+                    // from the frame size. Avoid recreating a Pbuffer context on resize so uploaded
+                    // tile textures, shaders, static polygon VBOs, and the FBO stay valid.
+                    if read_target.is_none() {
+                        if !pb.resize(&exts, fw, fh) {
+                            eprintln!("[AhlanDesktopGL] surface resize failed");
+                            let _ = reply.send(false);
+                            continue;
+                        }
+                    } else {
+                        pb.width = fw;
+                        pb.height = fh;
                     }
                     let _ = backend.resize(pb.width, pb.height);
                 }
@@ -723,7 +743,9 @@ unsafe fn run_desktop_gl_loop(
                         None => fh.min(pb.height),
                     };
                     let read_bytes = (read_w as usize) * (read_h as usize) * 4;
-                    gl_scratch.resize(read_bytes, 0);
+                    if gl_scratch.len() < read_bytes {
+                        gl_scratch.resize(read_bytes, 0);
+                    }
                     gl_ctx.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
                     gl_ctx.read_pixels(
                         0,
@@ -732,7 +754,7 @@ unsafe fn run_desktop_gl_loop(
                         read_h as i32,
                         glow::RGBA,
                         glow::UNSIGNED_BYTE,
-                        glow::PixelPackData::Slice(Some(&mut gl_scratch)),
+                        glow::PixelPackData::Slice(Some(&mut gl_scratch[..read_bytes])),
                     );
                     // Flip bottom-left GL RGBA to top-left Compose RGBA (RGBA -> RGBA).
                     let row_bytes = (read_w as usize) * 4;
