@@ -97,6 +97,8 @@ pub struct GlMapBackend {
     u_color: Option<glow::UniformLocation>,
     u_mode: Option<glow::UniformLocation>,
     u_world_space: Option<glow::UniformLocation>,
+    u_line_half_width: Option<glow::UniformLocation>,
+    u_line_core: Option<glow::UniformLocation>,
     textures: HashMap<u64, glow::Texture>,
     poly_scratch: Vec<f32>,
     earcut_coords: Vec<f64>,
@@ -116,17 +118,25 @@ const QUAD_VERTICES: [f32; 24] = [
     0.0, 1.0, 0.0, 1.0,
 ];
 
-// uMode: 0.0 = textured tile, 1.0 = solid color polygon, 2.0 = SDF circle pin with white border
+// uMode: 0.0 = textured tile, 1.0 = solid polygon fill, 2.0 = SDF circle pin, 3.0 = SDF AA miter polyline
 const VS_GLSL_ES100: &str = r#"
 attribute vec2 aPos;
 attribute vec2 aUv;
+attribute vec2 aNormal;
 uniform vec4 uRect;
 uniform vec4 uUvRect;
 uniform vec2 uViewport;
 uniform float uWorldSpace;
+uniform float uMode;
+uniform float uLineHalfWidth;
 varying vec2 vUv;
 void main() {
-    vec2 px = mix(uRect.xy + aPos * uRect.zw, aPos, uWorldSpace);
+    vec2 px;
+    if (uMode > 2.5) {
+        px = uRect.xy + aPos * uRect.zw + aNormal * uLineHalfWidth;
+    } else {
+        px = mix(uRect.xy + aPos * uRect.zw, aPos, uWorldSpace);
+    }
     vec2 ndc = (px / uViewport) * 2.0 - 1.0;
     gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
     vUv = uUvRect.xy + aUv * uUvRect.zw;
@@ -139,17 +149,22 @@ varying vec2 vUv;
 uniform sampler2D uTex;
 uniform vec4 uColor;
 uniform float uMode;
+uniform float uLineCore;
 void main() {
     if (uMode < 0.5) {
         gl_FragColor = texture2D(uTex, vUv);
     } else if (uMode < 1.5) {
         gl_FragColor = uColor;
-    } else {
+    } else if (uMode < 2.5) {
         float dist = length(vUv - vec2(0.5, 0.5));
         float outer = 1.0 - smoothstep(0.45, 0.50, dist);
         float border = smoothstep(0.36, 0.40, dist);
         vec3 rgb = mix(uColor.rgb, vec3(1.0, 1.0, 1.0), border);
         gl_FragColor = vec4(rgb, uColor.a * outer);
+    } else {
+        float edge = abs(vUv.x);
+        float aa = 1.0 - smoothstep(uLineCore, 1.0, edge);
+        gl_FragColor = vec4(uColor.rgb, uColor.a * aa);
     }
 }
 "#;
@@ -158,13 +173,21 @@ const VS_GLSL_140: &str = r#"
 #version 140
 in vec2 aPos;
 in vec2 aUv;
+in vec2 aNormal;
 uniform vec4 uRect;
 uniform vec4 uUvRect;
 uniform vec2 uViewport;
 uniform float uWorldSpace;
+uniform float uMode;
+uniform float uLineHalfWidth;
 out vec2 vUv;
 void main() {
-    vec2 px = mix(uRect.xy + aPos * uRect.zw, aPos, uWorldSpace);
+    vec2 px;
+    if (uMode > 2.5) {
+        px = uRect.xy + aPos * uRect.zw + aNormal * uLineHalfWidth;
+    } else {
+        px = mix(uRect.xy + aPos * uRect.zw, aPos, uWorldSpace);
+    }
     vec2 ndc = (px / uViewport) * 2.0 - 1.0;
     gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
     vUv = uUvRect.xy + aUv * uUvRect.zw;
@@ -177,18 +200,23 @@ in vec2 vUv;
 uniform sampler2D uTex;
 uniform vec4 uColor;
 uniform float uMode;
+uniform float uLineCore;
 out vec4 fragColor;
 void main() {
     if (uMode < 0.5) {
         fragColor = texture(uTex, vUv);
     } else if (uMode < 1.5) {
         fragColor = uColor;
-    } else {
+    } else if (uMode < 2.5) {
         float dist = length(vUv - vec2(0.5, 0.5));
         float outer = 1.0 - smoothstep(0.45, 0.50, dist);
         float border = smoothstep(0.36, 0.40, dist);
         vec3 rgb = mix(uColor.rgb, vec3(1.0, 1.0, 1.0), border);
         fragColor = vec4(rgb, uColor.a * outer);
+    } else {
+        float edge = abs(vUv.x);
+        float aa = 1.0 - smoothstep(uLineCore, 1.0, edge);
+        fragColor = vec4(uColor.rgb, uColor.a * aa);
     }
 }
 "#;
@@ -211,6 +239,8 @@ impl GlMapBackend {
             u_color: None,
             u_mode: None,
             u_world_space: None,
+            u_line_half_width: None,
+            u_line_core: None,
             textures: HashMap::new(),
             poly_scratch: Vec::with_capacity(8192),
             earcut_coords: Vec::with_capacity(2048),
@@ -265,20 +295,71 @@ impl GlMapBackend {
                 if n < 3 {
                     continue;
                 }
+                // Local Mercator coordinates relative to layer origin (f64 precision!)
                 ear_coords.clear();
                 ear_coords.reserve(n * 2);
-                let stroke_first = (stroke_verts.len() / 4) as i32;
+                let mut local_pts: Vec<[f64; 2]> = Vec::with_capacity(n);
                 for pt in &r.norm_points {
                     let lx = (pt[0] - origin_x) * STATIC_POLY_SCALE;
                     let ly = (pt[1] - origin_y) * STATIC_POLY_SCALE;
                     ear_coords.push(lx);
                     ear_coords.push(ly);
-                    stroke_verts.push(lx as f32);
-                    stroke_verts.push(ly as f32);
-                    stroke_verts.push(0.0);
-                    stroke_verts.push(0.0);
+                    local_pts.push([lx, ly]);
                 }
-                let stroke_count = n as i32;
+
+                // Compute clamped miter-join perpendicular normals once on upload (zero CPU work per frame!)
+                let mut miters: Vec<[f32; 2]> = Vec::with_capacity(n);
+                let seg_normal = |a: [f64; 2], b: [f64; 2]| -> [f64; 2] {
+                    let dx = b[0] - a[0];
+                    let dy = b[1] - a[1];
+                    let len = (dx * dx + dy * dy).sqrt();
+                    if len < 1e-12 {
+                        [0.0, 0.0]
+                    } else {
+                        [-dy / len, dx / len]
+                    }
+                };
+                for i in 0..n {
+                    let prev = local_pts[(i + n - 1) % n];
+                    let curr = local_pts[i];
+                    let next = local_pts[(i + 1) % n];
+                    let n0 = seg_normal(prev, curr);
+                    let n1 = seg_normal(curr, next);
+                    let mx = n0[0] + n1[0];
+                    let my = n0[1] + n1[1];
+                    let mlen = (mx * mx + my * my).sqrt();
+                    let (ux, uy) = if mlen < 1e-6 { (n1[0], n1[1]) } else { (mx / mlen, my / mlen) };
+                    let dot = (ux * n1[0] + uy * n1[1]).max(0.5); // Clamp acute miter spike <= 2.0x
+                    miters.push([(ux / dot) as f32, (uy / dot) as f32]);
+                }
+
+                // Expand closed ring into mitered AA quad strip (TRIANGLES, stride = 6 floats: x, y, side, 0, nx, ny)
+                let stroke_first = (stroke_verts.len() / 6) as i32;
+                let push_sv = |out: &mut Vec<f32>, p: [f64; 2], side: f32, m: [f32; 2]| {
+                    out.push(p[0] as f32);
+                    out.push(p[1] as f32);
+                    out.push(side);
+                    out.push(0.0);
+                    out.push(m[0] * side);
+                    out.push(m[1] * side);
+                };
+                stroke_verts.reserve(n * 36);
+                for i in 0..n {
+                    let j = (i + 1) % n;
+                    let p0 = local_pts[i];
+                    let p1 = local_pts[j];
+                    let m0 = miters[i];
+                    let m1 = miters[j];
+                    // Triangle 1: (p0, -), (p0, +), (p1, +)
+                    push_sv(&mut stroke_verts, p0, -1.0, m0);
+                    push_sv(&mut stroke_verts, p0, 1.0, m0);
+                    push_sv(&mut stroke_verts, p1, 1.0, m1);
+                    // Triangle 2: (p0, -), (p1, +), (p1, -)
+                    push_sv(&mut stroke_verts, p0, -1.0, m0);
+                    push_sv(&mut stroke_verts, p1, 1.0, m1);
+                    push_sv(&mut stroke_verts, p1, -1.0, m1);
+                }
+                let stroke_count = (n * 6) as i32;
 
                 let fill_first = (fill_verts.len() / 4) as i32;
                 let mut fill_count = 0i32;
@@ -288,9 +369,9 @@ impl GlMapBackend {
                         if idx >= n {
                             continue;
                         }
-                        let pt = r.norm_points[idx];
-                        fill_verts.push(((pt[0] - origin_x) * STATIC_POLY_SCALE) as f32);
-                        fill_verts.push(((pt[1] - origin_y) * STATIC_POLY_SCALE) as f32);
+                        let lp = local_pts[idx];
+                        fill_verts.push(lp[0] as f32);
+                        fill_verts.push(lp[1] as f32);
                         fill_verts.push(0.0);
                         fill_verts.push(0.0);
                         fill_count += 1;
@@ -418,11 +499,12 @@ impl GlMapBackend {
                         self.gl.draw_arrays(glow::TRIANGLES, ring.fill_first, ring.fill_count);
                     }
 
-                    // Stroke pass (single VBO bind for all regions!)
+                    // Anti-aliased SDF miter polyline stroke pass (zero jagged GL_LINE_LOOP!)
                     self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(layer.stroke_vbo));
-                    Self::bind_pos_uv_attribs(&self.gl);
+                    Self::bind_stroke_attribs(&self.gl);
+                    self.gl.uniform_1_f32(self.u_mode.as_ref(), 3.0);
                     for ring in &layer.rings {
-                        if ring.stroke_count < 3 {
+                        if ring.stroke_count <= 0 {
                             continue;
                         }
                         let is_sel = ring.region_index == frame.selected_region_index;
@@ -431,9 +513,13 @@ impl GlMapBackend {
                         if col[3] <= 0.0 || sw <= 0.0 {
                             continue;
                         }
+                        let half_core = (sw * 0.5).max(0.45);
+                        let half_total = half_core + 0.85; // Sub-pixel AA feather zone
+                        let core_ratio = (half_core / half_total).clamp(0.15, 0.92);
+                        self.gl.uniform_1_f32(self.u_line_half_width.as_ref(), half_total);
+                        self.gl.uniform_1_f32(self.u_line_core.as_ref(), core_ratio);
                         self.gl.uniform_4_f32(self.u_color.as_ref(), col[0], col[1], col[2], col[3]);
-                        self.gl.line_width(sw.clamp(1.0, 6.0));
-                        self.gl.draw_arrays(glow::LINE_LOOP, ring.stroke_first, ring.stroke_count);
+                        self.gl.draw_arrays(glow::TRIANGLES, ring.stroke_first, ring.stroke_count);
                     }
                 }
             }
@@ -558,6 +644,31 @@ impl GlMapBackend {
             stride,
             (2 * std::mem::size_of::<f32>()) as i32,
         );
+        gl.disable_vertex_attrib_array(2);
+    }
+
+    unsafe fn bind_stroke_attribs(gl: &glow::Context) {
+        let stride = (6 * std::mem::size_of::<f32>()) as i32;
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, stride, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_f32(
+            1,
+            2,
+            glow::FLOAT,
+            false,
+            stride,
+            (2 * std::mem::size_of::<f32>()) as i32,
+        );
+        gl.enable_vertex_attrib_array(2);
+        gl.vertex_attrib_pointer_f32(
+            2,
+            2,
+            glow::FLOAT,
+            false,
+            stride,
+            (4 * std::mem::size_of::<f32>()) as i32,
+        );
     }
 }
 
@@ -596,6 +707,7 @@ impl RenderBackend for GlMapBackend {
             self.gl.attach_shader(program, fs);
             self.gl.bind_attrib_location(program, 0, "aPos");
             self.gl.bind_attrib_location(program, 1, "aUv");
+            self.gl.bind_attrib_location(program, 2, "aNormal");
             self.gl.link_program(program);
             self.gl.delete_shader(vs);
             self.gl.delete_shader(fs);
@@ -640,6 +752,8 @@ impl RenderBackend for GlMapBackend {
             self.u_color = self.gl.get_uniform_location(program, "uColor");
             self.u_mode = self.gl.get_uniform_location(program, "uMode");
             self.u_world_space = self.gl.get_uniform_location(program, "uWorldSpace");
+            self.u_line_half_width = self.gl.get_uniform_location(program, "uLineHalfWidth");
+            self.u_line_core = self.gl.get_uniform_location(program, "uLineCore");
             self.program = Some(program);
             self.vao = vao;
             self.vbo = Some(vbo);
