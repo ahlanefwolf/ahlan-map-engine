@@ -30,6 +30,10 @@ Adaptive Cross-Platform 2D OSM Map Rendering Engine written in Rust (targeting A
 | 5 | Adaptive controller with runtime health & hysteresis migration | **Done** |
 | 6 | Repeatable 8-scenario benchmark suite (P95/P99, latency, RAM) | **Done** |
 
+## Windows Desktop FFI
+
+`crates/ffi-jni/src/windows_wgl.rs` provides the headless WGL surface for Desktop JVM (`nativeDesktopGl*`): ARB pbuffer when the driver exposes it, otherwise a hidden `CS_OWNDC` 4096x4096 HWND (clamped to `MAX_VIEWPORT_DIMS`) + RGBA FBO + `glReadPixels`. GL 2.1 drivers use ES100 shaders and skip VAO; drivers without FBO fall back to direct readback without panicking. Set `AHLAN_WIN_FORCE_LEGACY_GL=1` to simulate the GL 2.1 / no-FBO / no-VAO path. Both paths feed the same `GlMapBackend` and return top-left RGBA to Compose/Skia.
+
 ## Quick Start
 
 ```bash

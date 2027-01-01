@@ -115,13 +115,13 @@ enum DesktopGlCmd {
 /// Dedicated headless EGL + OpenGL ES 2.0 render thread for Linux JVM Desktop.
 /// Reuses the exact same `GlMapBackend` (GPU-resident static polygons, SDF pins, textured tiles)
 /// proven on Android, reading back only the final viewport image into a reusable direct buffer.
-pub struct LinuxOffscreenGl {
+pub struct OffscreenGl {
     tx: Option<Sender<DesktopGlCmd>>,
     thread: Option<JoinHandle<()>>,
     pub renderer_info: String,
 }
 
-impl LinuxOffscreenGl {
+impl OffscreenGl {
     pub fn new(width: u32, height: u32) -> Option<Self> {
         let (tx, rx): (Sender<DesktopGlCmd>, Receiver<DesktopGlCmd>) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Option<String>>(1);

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::fs;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,7 +106,21 @@ fn read_memory_info() -> (Option<u64>, Option<u64>) {
     (total_kb.map(|k| k * 1024), avail_kb.map(|k| k * 1024))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "windows")]
+fn read_memory_info() -> (Option<u64>, Option<u64>) {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+        (Some(status.ullTotalPhys), Some(status.ullAvailPhys))
+    } else {
+        (None, None)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))]
 fn read_memory_info() -> (Option<u64>, Option<u64>) {
     (None, None)
 }
@@ -139,11 +155,12 @@ fn read_thermal_info() -> (ThermalState, Option<f32>) {
     (state, max_temp)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(any(target_os = "windows", not(any(target_os = "linux", target_os = "android"))))]
 fn read_thermal_info() -> (ThermalState, Option<f32>) {
     (ThermalState::Unknown, None)
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn any_path_exists(paths: &[&str]) -> bool {
     paths.iter().any(|p| Path::new(p).exists())
 }
@@ -201,7 +218,22 @@ fn probe_graphics_loaders() -> GraphicsApiAvailability {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "windows")]
+fn probe_graphics_loaders() -> GraphicsApiAvailability {
+    let system32 = std::env::var_os("SystemRoot")
+        .map(|root| std::path::PathBuf::from(root).join("System32"))
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32"));
+    let dll = |name: &str| system32.join(name).exists();
+    GraphicsApiAvailability {
+        vulkan_loader_present: dll("vulkan-1.dll"),
+        opengl_library_present: dll("opengl32.dll"),
+        opengl_es_library_present: dll("opengl32.dll"), // desktop GLSL 1.40 over WGL OpenGL 2.1+
+        egl_library_present: dll("opengl32.dll"), // WGL offscreen (pbuffer or hidden HWND)
+        cpu_raster_available: true,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))]
 fn probe_graphics_loaders() -> GraphicsApiAvailability {
     GraphicsApiAvailability {
         vulkan_loader_present: false,

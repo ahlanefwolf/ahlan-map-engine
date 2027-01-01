@@ -37,4 +37,6 @@ All numbers below are **directly measured** on the environment above using `tiny
 | Linux `x86_64` — Vulkan Probe (`ash`) | **Verified** (RADV RENOIR + llvmpipe detected) | Swapchain + command buffer presentation |
 | OpenGL / OpenGL ES (`glow`) | **Compiles cleanly** (GLSL ES 1.00 / 1.40) | Host EGL/GLX surface binding & live GPU bench |
 | Android ARM (`arm64-v8a` / `armeabi-v7a`) | **Design ready** (`cargo-ndk` + `ANativeWindow`) | Not yet cross-compiled or tested on device |
-| Windows / macOS | **Not yet tested** | Add platform RAM/thermal probes & CI builds |
+| Windows `x86_64` - Core / Capability Probe / RAM | **Verified** | Thermal sensors are OS-level on Windows (`unknown`), no `/sys/class/thermal` |
+| Windows `x86_64` - JNI FFI (`ahlan_map_ffi.dll`) | **Verified** | Offscreen WGL ARB pbuffer when exposed by the GPU driver, otherwise hidden `CS_OWNDC` HWND (4096x4096 clamped to `MAX_VIEWPORT_DIMS`) + RGBA FBO + `glReadPixels`. GL 2.1 drivers use ES100 shaders + global vertex attribs (no VAO); no-FBO drivers degrade to direct readback without panic. Simulation: `AHLAN_WIN_FORCE_LEGACY_GL=1`. |
+| macOS | **Not yet tested** | Add CGL/NSOpenGL offscreen surface & CI builds |

@@ -1,7 +1,11 @@
 #[cfg(target_os = "android")]
 mod android_egl;
 #[cfg(target_os = "linux")]
-mod linux_egl;
+#[path = "linux_egl.rs"]
+mod desktop_gl;
+#[cfg(target_os = "windows")]
+#[path = "windows_wgl.rs"]
+mod desktop_gl;
 
 use ahlan_backend_cpu::CpuRasterBackend;
 use ahlan_backend_vulkan::{probe_vulkan_devices, VulkanProbeReport};
@@ -356,7 +360,7 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeS
     s.upload_tile(key as u64, width as u32, height as u32, bytes);
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
 fn parse_static_polygons(
     env: &JNIEnv,
@@ -423,7 +427,7 @@ fn parse_static_polygons(
     Some(rings)
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
 fn parse_camera_frame(
     env: &JNIEnv,
@@ -736,10 +740,10 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeS
 }
 
 // =========================================================================
-// Linux Desktop Headless EGL + OpenGL ES 2.0 (`GlMapBackend`) JNI Bridge
+// Desktop Headless GL (`GlMapBackend`) JNI Bridge: Linux EGL / Windows WGL
 // =========================================================================
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[no_mangle]
 pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeDesktopGlCreate(
     _env: JNIEnv,
@@ -747,13 +751,13 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     width: jint,
     height: jint,
 ) -> jlong {
-    match linux_egl::LinuxOffscreenGl::new(width.max(1) as u32, height.max(1) as u32) {
+    match desktop_gl::OffscreenGl::new(width.max(1) as u32, height.max(1) as u32) {
         Some(s) => Box::into_raw(Box::new(s)) as jlong,
         None => 0,
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[no_mangle]
 pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeDesktopGlInfo(
     env: JNIEnv,
@@ -763,11 +767,11 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     if handle == 0 {
         return empty_jstring(&env, "");
     }
-    let s = unsafe { &*(handle as *mut linux_egl::LinuxOffscreenGl) };
+    let s = unsafe { &*(handle as *mut desktop_gl::OffscreenGl) };
     empty_jstring(&env, &s.renderer_info)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[no_mangle]
 pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeDesktopGlDestroy(
     _env: JNIEnv,
@@ -777,11 +781,11 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     if handle == 0 {
         return;
     }
-    let s = unsafe { Box::from_raw(handle as *mut linux_egl::LinuxOffscreenGl) };
+    let s = unsafe { Box::from_raw(handle as *mut desktop_gl::OffscreenGl) };
     s.destroy();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[no_mangle]
 pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeDesktopGlUploadTile(
     env: JNIEnv,
@@ -798,11 +802,11 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     let Ok(bytes) = env.convert_byte_array(&rgba_arr) else {
         return;
     };
-    let s = unsafe { &*(handle as *mut linux_egl::LinuxOffscreenGl) };
+    let s = unsafe { &*(handle as *mut desktop_gl::OffscreenGl) };
     s.upload_tile(key as u64, width as u32, height as u32, bytes);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[no_mangle]
 pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeDesktopGlEvictTile(
     _env: JNIEnv,
@@ -813,11 +817,11 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     if handle == 0 {
         return;
     }
-    let s = unsafe { &*(handle as *mut linux_egl::LinuxOffscreenGl) };
+    let s = unsafe { &*(handle as *mut desktop_gl::OffscreenGl) };
     s.evict_tile(key as u64);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeDesktopGlSetStaticPolygons(
@@ -851,11 +855,11 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     ) else {
         return;
     };
-    let s = unsafe { &*(handle as *mut linux_egl::LinuxOffscreenGl) };
+    let s = unsafe { &*(handle as *mut desktop_gl::OffscreenGl) };
     s.set_static_polygons(rings);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeDesktopGlRenderCameraFrame(
@@ -904,7 +908,7 @@ pub extern "system" fn Java_com_headway_hpfmaps_shared_AhlanNativeEngine_nativeD
     ) else {
         return JNI_FALSE;
     };
-    let s = unsafe { &*(handle as *mut linux_egl::LinuxOffscreenGl) };
+    let s = unsafe { &*(handle as *mut desktop_gl::OffscreenGl) };
     if s.render_camera_frame(frame, out_ptr, out_cap) {
         JNI_TRUE
     } else {

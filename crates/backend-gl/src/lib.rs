@@ -612,6 +612,21 @@ impl GlMapBackend {
         Ok(shader)
     }
 
+    fn gl_version_at_least(version: &str, major: u32, minor: u32) -> bool {
+        // Parse leading "X.Y" from strings like "3.1.0 - Build 8.15.10.2812" or "4.6.0 ...".
+        let mut nums = version.split(|c: char| !c.is_ascii_digit() && c != '.').filter(|s| !s.is_empty());
+        let parse = |s: Option<&str>| -> Option<u32> {
+            let s = s?;
+            let end = s.find('.').unwrap_or(s.len());
+            s[..end].parse::<u32>().ok()
+        };
+        match (parse(nums.next()), parse(nums.next())) {
+            (Some(vmaj), Some(vmin)) => (vmaj, vmin) >= (major, minor),
+            (Some(vmaj), None) => vmaj > major,
+            _ => false,
+        }
+    }
+
     unsafe fn query_info(gl: &glow::Context) -> GlDeviceInfo {
         let vendor = gl.get_parameter_string(glow::VENDOR);
         let renderer = gl.get_parameter_string(glow::RENDERER);
@@ -690,7 +705,10 @@ impl RenderBackend for GlMapBackend {
 
         unsafe {
             let info = Self::query_info(&self.gl);
-            let (vs_src, fs_src) = if info.is_gles {
+            // GLSL 1.40 requires OpenGL 3.1+. Older desktop GL 2.1 drivers (e.g. Intel HD 3000
+            // with legacy WGL) only accept ES 1.00 / GLSL 1.20 syntax.
+            let gl3_desktop = !info.is_gles && Self::gl_version_at_least(&info.version, 3, 1);
+            let (vs_src, fs_src) = if info.is_gles || !gl3_desktop {
                 (VS_GLSL_ES100, FS_GLSL_ES100)
             } else {
                 (VS_GLSL_140, FS_GLSL_140)
@@ -718,10 +736,16 @@ impl RenderBackend for GlMapBackend {
                 return Err(RenderError::InitFailed(format!("program link failed: {log}")));
             }
 
-            let vao = self.gl.create_vertex_array().ok();
-            if let Some(v) = vao {
-                self.gl.bind_vertex_array(Some(v));
-            }
+            // VAO requires GL 3.0 / ARB_vertex_array_object. On GL 2.1 we keep global vertex attrib state.
+            let vao = if gl3_desktop {
+                let v = self.gl.create_vertex_array().ok();
+                if let Some(v) = v {
+                    self.gl.bind_vertex_array(Some(v));
+                }
+                v
+            } else {
+                None
+            };
             let vbo = self
                 .gl
                 .create_buffer()

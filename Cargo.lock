@@ -16,7 +16,7 @@ checksum = "50728490b66730cd4c31f60e94bcc7e28cbbecd088a0896fa4356eae549dbcaf"
 
 [[package]]
 name = "ahlan-backend-cpu"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "ahlan-map-core",
  "tiny-skia",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "ahlan-backend-gl"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "ahlan-map-core",
  "earcutr",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "ahlan-backend-vulkan"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "ahlan-map-core",
  "ash",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "ahlan-bench"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "ahlan-backend-cpu",
  "ahlan-backend-vulkan",
@@ -54,14 +54,15 @@ dependencies = [
 
 [[package]]
 name = "ahlan-map-core"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "serde",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "ahlan-map-engine"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "ahlan-backend-cpu",
  "ahlan-map-core",
@@ -71,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "ahlan-map-ffi"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "ahlan-backend-cpu",
  "ahlan-backend-gl",
@@ -82,11 +83,12 @@ dependencies = [
  "libloading",
  "serde",
  "serde_json",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "ahlan-probe"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "ahlan-backend-cpu",
  "ahlan-backend-vulkan",
@@ -97,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "ahlan-tile-pipeline"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "ahlan-map-core",
  "image",
